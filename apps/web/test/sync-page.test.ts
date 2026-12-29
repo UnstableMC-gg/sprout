@@ -78,14 +78,14 @@ test('hooks have nothing until the copy is there, and then need no request', asy
   assert.equal(draw(hooks.useSyncStatus).state, 'loading')
   answers.set('GET /auth/session', session)
   answers.set('GET /sync/bootstrap', everything({
-    team: [team('eng', { nextIssueNumber: 3 })], member: [member('ada')], issue: [issue('1', { assigneeId: 'ada' }), issue('2', { parentId: '1' })],
+    team: [team('eng', { nextIssueNumber: 3 })], member: [member('ada', { role: 'owner' })], issue: [issue('1', { assigneeId: 'ada' }), issue('2', { parentId: '1' })],
     repository: [repository('web')], pull: [pull('a', { issueIds: ['1'], author: { id: '7', name: 'ada-l' } })],
   }))
   await queryClient.fetchQuery(sessionQuery)
   sync.start()
   await settle()
   assert.deepEqual(asked.map(({ path, viewer }) => [path, viewer]), [['GET /auth/session', null], ['GET /sync/bootstrap', 'ada.team']])
-  assert.equal(streams.at(-1)!.url, '/api/sync/stream?since=10&epoch=first&schema=3&viewer=ada.team')
+  assert.equal(streams.at(-1)!.url, '/api/sync/stream?since=10&epoch=first&schema=4&viewer=ada.team')
   asked.splice(0)
 
   assert.deepEqual(draw(hooks.useIssues).map(({ key }: any) => key), ['ENG-1', 'ENG-2'])
@@ -165,24 +165,34 @@ test('a new issue is there by its own id before it is saved, with its descriptio
   assert.equal(sync.running().copy.isWaiting(), false)
 })
 
+test('the session is read again when whoever is signed in gets another role, and not for anyone else', async () => {
+  const { useIsGuest } = await modules.load('session.ts')
+  assert.equal(draw(useIsGuest), false)
+  answers.set('GET /auth/session', { ...session, role: 'guest' })
+  streams.at(-1)!.send('change', { from: 13, to: 14, rows: { member: [member('ada', { role: 'guest' }), member('ben')] } })
+  await settle()
+  assert.deepEqual(asked.map(({ path }) => path), ['GET /auth/session'])
+  assert.equal(draw(useIsGuest), true)
+})
+
 test('the theme is what was chosen last, here or elsewhere', async () => {
   const { currentTheme, showTheme, startTheme } = await modules.load('theme.ts')
   const [nord, ayu, mint] = ['nord', 'ayu', 'mint'].map((id) => ({ id, name: id, type: 'dark', colors: {} }))
   const shown = () => [currentTheme.get().id, JSON.parse(stored.get('sprout.theme')!).theme.id]
   const change = (version: number, theme: object) => streams.at(-1)!.send('change', { from: version - 1, to: version, rows: { preferences: [{ id: 'ada', theme, importedTheme: null }] } })
-  change(14, nord)
+  change(15, nord)
   assert.deepEqual(shown(), ['nord', 'nord'])
 
-  let version = 14
+  let version = 15
   answers.set('PATCH /account/preferences', () => versioned(null, ++version))
   const { mutateAsync } = draw(hooks.useSetTheme)
   const saved = [mutateAsync({ theme: ayu }), mutateAsync({ theme: mint })]
   await Promise.resolve()
   assert.deepEqual(shown(), ['mint', 'mint'])
   await Promise.all(saved)
-  change(15, ayu)
+  change(16, ayu)
   assert.deepEqual(shown(), ['mint', 'mint'])
-  change(16, mint)
+  change(17, mint)
   assert.deepEqual(shown(), ['mint', 'mint'])
 
   startTheme()
@@ -197,14 +207,14 @@ test('the theme is what was chosen last, here or elsewhere', async () => {
   assert.deepEqual(shown(), ['ayu', 'ayu'])
   shownPage.hidden = false
   page.dispatchEvent(new Event('online'))
-  answers.set('GET /sync/changes', { from: 16, to: 16 })
+  answers.set('GET /sync/changes', { from: 17, to: 17 })
   await settle()
   assert.deepEqual(shown(), ['mint', 'mint'], 'back in view, it goes by the account again')
 
   answers.set('GET /sync/changes', () => new Promise(() => {}))
   shownPage.dispatchEvent(new Event('visibilitychange'))
   showTheme(ayu)
-  answers.set('PATCH /issues/1', () => versioned(wire('1'), 17))
+  answers.set('PATCH /issues/1', () => versioned(wire('1'), 18))
   await draw(() => hooks.useUpdateIssue('ENG-1')).mutateAsync({ title: 'Other' })
   assert.deepEqual(shown(), ['ayu', 'ayu'], 'another change says nothing about the theme')
   answers.set('PATCH /account/preferences', Response.json({ error: { code: 'invalid', message: 'No.' } }, { status: 400 }))
@@ -213,16 +223,16 @@ test('the theme is what was chosen last, here or elsewhere', async () => {
   assert.deepEqual([shown(), sync.running().engine.isBehind()], [['nord', 'nord'], true])
   await assert.rejects(refused)
   assert.deepEqual(shown(), ['mint', 'mint'])
-  answers.set('GET /sync/changes', { from: 16, to: 16 })
+  answers.set('GET /sync/changes', { from: 17, to: 17 })
 })
 
 test('what was saved is there after a reload, and gone after signing out', async () => {
   await settle()
   assert.deepEqual(storage.names(), ['sprout.sync.ada.team'])
-  assert.deepEqual(storage.rows('sprout.sync.ada.team', 'state')[0].version, 16)
+  assert.deepEqual(storage.rows('sprout.sync.ada.team', 'state')[0].version, 17)
   assert.equal(JSON.parse(stored.get('sprout.session')!).user.id, 'ada')
   let answer!: () => void
-  answers.set('PATCH /account/preferences', () => new Promise((resolve) => (answer = () => resolve(versioned(null, 17)))))
+  answers.set('PATCH /account/preferences', () => new Promise((resolve) => (answer = () => resolve(versioned(null, 18)))))
   const late = draw(hooks.useSetTheme).mutateAsync({ theme: null })
   await settle()
   await sync.leave()

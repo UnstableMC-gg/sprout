@@ -39,7 +39,7 @@ claude mcp add --transport http sprout https://sprout.example.com/api/mcp \
   --header "Authorization: Bearer sprout_..."
 ```
 
-The token is shown once. It can do what you can do in that workspace, so treat it like a password.
+The token is shown once. It can do what you can do in that workspace, so treat it like a password. It also sees only what you see: nothing of [private teams](team-access.md) you are not in, and for a guest only their teams.
 
 ## Tools
 
@@ -80,7 +80,7 @@ Tools take the names people use: a team's ID (`ENG`), a person's name or email (
 
 An assistant can start [Sprout's own agents](agents-design.md): "Start a Sprout agent on SPR-107", "have an agent review that pull request", or "send the agent back to it, and have it fix the tests". They run on Sprout's server, in the same queue and within the same limits as when you start them in Sprout.
 
-**You have to allow it first.** Tick **Also let it start Sprout's agents** when you connect the app, or **May start agents** beside it under **Account settings → Security & access → Connected apps**. It is off for every app until then, also for those connected before this was added. Turning it off holds from the app's next request on. Runs that are queued or going carry on; stop them in Sprout. API tokens cannot be allowed this.
+**You have to allow it first.** Tick **Also let it start Sprout's agents** when you connect the app, or **May start agents** beside it under **Account settings → Security & access → Connected apps**. It is off for every app until then, also for those connected before this was added. Turning it off holds from the app's next request on. Runs that are queued or going carry on; stop them in Sprout. API tokens cannot be allowed this. For a [guest](team-access.md), it has no effect.
 
 **Sprout asks you before each run.**
 

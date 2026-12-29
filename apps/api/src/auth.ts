@@ -1,11 +1,13 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import { promisify } from 'node:util'
-import { and, eq, gt, sql } from 'drizzle-orm'
+import { and, eq, gt, inArray, ne, sql } from 'drizzle-orm'
 import { getConnInfo } from '@hono/node-server/conninfo'
 import type { Context, MiddlewareHandler } from 'hono'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
+import { seesTeam } from './access.ts'
+import type { Transaction } from './connections/lock.ts'
 import { type Database, db } from './db/client.ts'
-import { apiTokens, oauthGrants, sessions, users, workspaceInvites, workspaceMembers, workspaces } from './db/schema.ts'
+import { apiTokens, oauthGrants, sessions, teamMembers, teams, users, workspaceInviteTeams, workspaceInvites, workspaceMembers, workspaces } from './db/schema.ts'
 import { ApiError } from './http.ts'
 
 const scryptAsync = promisify(scrypt)
@@ -25,7 +27,7 @@ export interface Auth {
   user: { id: string; name: string; email: string }
   workspace: { id: string; name: string; slug: string }
   /** The user's role in `workspace`. */
-  role: 'owner' | 'member'
+  role: 'owner' | 'member' | 'guest'
   /** Whether the user administers the whole Sprout instance. */
   isAdmin: boolean
   /** False for accounts that only sign in through a single sign-on provider. */
@@ -247,9 +249,11 @@ export function requireSession(auth: Auth) {
 
 /**
  * What a connected app acts with when it starts a run of an agent, or looks at one, for its user. Refused unless
- * the user has allowed the app that. The rest of the API never gets this, so a token opens nothing else with it.
+ * the user has allowed the app that, and always for guests: this does not pass the routes that have `refuseGuests`.
+ * The rest of the API never gets this, so a token opens nothing else with it.
  */
 export function asRunStarter(auth: Auth): Auth {
+  checkNotGuest(auth)
   if (!auth.app?.mayStartRuns) {
     throw new ApiError(
       403,
@@ -269,14 +273,14 @@ export function requirePerson(auth: Auth) {
 
 /**
  * For right before a run is saved, because asking the code host took a while: whether the app may still start one, and
- * its user is still in the workspace. Nothing to check for a browser session.
+ * its user is still in the workspace, and no guest. Nothing to check for a browser session.
  */
 export async function checkStillAllowed(database: Pick<Database, 'select'>, { app, user, workspace }: Auth) {
   if (!app) return
   const [allowed] = await database
     .select({ id: oauthGrants.id })
     .from(oauthGrants)
-    .innerJoin(workspaceMembers, and(eq(workspaceMembers.workspaceId, oauthGrants.workspaceId), eq(workspaceMembers.userId, oauthGrants.userId)))
+    .innerJoin(workspaceMembers, and(eq(workspaceMembers.workspaceId, oauthGrants.workspaceId), eq(workspaceMembers.userId, oauthGrants.userId), ne(workspaceMembers.role, 'guest')))
     .where(and(eq(oauthGrants.id, app.grantId), eq(oauthGrants.userId, user.id), eq(oauthGrants.workspaceId, workspace.id), eq(oauthGrants.mayStartRuns, true)))
   if (!allowed) throw new ApiError(403, 'runs_not_allowed', 'This app is no longer allowed to start agents. Nothing was started.')
 }
@@ -298,15 +302,59 @@ export const requireOwner: MiddlewareHandler<AppEnv> = async (c, next) => {
   await next()
 }
 
+function checkNotGuest({ role }: Auth) {
+  if (role === 'guest') throw new ApiError(403, 'forbidden', 'Guests of a workspace cannot do this.')
+}
+
+/** Rejects guests, who only work with the issues of their teams. Use after `requireAuth`. */
+export const refuseGuests: MiddlewareHandler<AppEnv> = async (c, next) => {
+  checkNotGuest(c.var.auth)
+  await next()
+}
+
 /** Finds a usable invite by the token from its link. Returns null if unknown, revoked or expired. */
 export async function findInvite(database: Database, token: string) {
   const [invite] = await database
     .select({
       id: workspaceInvites.id,
+      role: workspaceInvites.role,
+      createdById: workspaceInvites.createdById,
       workspace: { id: workspaces.id, name: workspaces.name, slug: workspaces.slug },
     })
     .from(workspaceInvites)
     .innerJoin(workspaces, eq(workspaces.id, workspaceInvites.workspaceId))
     .where(and(eq(workspaceInvites.tokenHash, hashToken(token)), gt(workspaceInvites.expiresAt, new Date())))
   return invite ?? null
+}
+
+/**
+ * Makes someone a member of an invite's workspace, or a guest with the invite's teams. Nothing changes for someone
+ * who is in it already. Returns the role they have there.
+ */
+export async function joinThrough(tx: Transaction, invite: NonNullable<Awaited<ReturnType<typeof findInvite>>>, userId: string): Promise<Auth['role']> {
+  const workspaceId = invite.workspace.id
+  const [joined] = await tx.insert(workspaceMembers).values({ workspaceId, userId, role: invite.role }).onConflictDoNothing().returning({ role: workspaceMembers.role })
+  if (!joined) {
+    const [member] = await tx
+      .select({ role: workspaceMembers.role })
+      .from(workspaceMembers)
+      .where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, userId)))
+    return member.role
+  }
+  if (joined.role === 'guest' && invite.createdById) {
+    // Nobody can make these private, or take whoever wrote the invite out of them, until this is done. See `lockTeam`.
+    await tx
+      .select({ id: teams.id })
+      .from(teams)
+      .where(inArray(teams.id, tx.select({ id: workspaceInviteTeams.teamId }).from(workspaceInviteTeams).where(eq(workspaceInviteTeams.inviteId, invite.id))))
+      .orderBy(teams.id)
+      .for('no key update')
+    const given = await tx
+      .select({ teamId: workspaceInviteTeams.teamId })
+      .from(workspaceInviteTeams)
+      // Whoever wrote the invite can have lost a team since.
+      .where(and(eq(workspaceInviteTeams.inviteId, invite.id), seesTeam({ userId: invite.createdById, workspaceId }, workspaceInviteTeams.teamId)))
+    if (given.length > 0) await tx.insert(teamMembers).values(given.map(({ teamId }) => ({ teamId, userId }))).onConflictDoNothing()
+  }
+  return joined.role
 }

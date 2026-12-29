@@ -9,7 +9,7 @@ import { RowCheck, SelectionBar } from '@/components/ui/selection-bar'
 import { SkeletonBlock } from '@/components/ui/skeleton-block'
 import { useRowSelection } from '@/hooks/use-row-selection'
 import { messageOf } from '@/lib/api/client'
-import { useSession } from '@/lib/session'
+import { useIsGuest, useSession } from '@/lib/session'
 import { useShortcut } from '@/lib/shortcuts'
 import { useCreateLabel, useDeleteLabels, useIssues, useLabels, useRenameLabel, useSyncStatus } from '@/lib/sync'
 import { showFailure } from '@/lib/toasts'
@@ -55,7 +55,7 @@ const LabelRow = memo(function LabelRow({
 
 const nameOf = (labels: Named[]) => (labels.length === 1 ? labels[0].name : `${labels.length} labels`)
 
-/** `count`: how many issues have any of them. */
+/** `count`: how many issues have any of them. Others can be in private teams that whoever deletes them is not in. */
 function DeleteDialog({ labels, count, onClose }: { labels: Named[]; count: number; onClose: () => void }) {
   const remove = useDeleteLabels()
   const isOne = labels.length === 1
@@ -63,7 +63,7 @@ function DeleteDialog({ labels, count, onClose }: { labels: Named[]; count: numb
   return (
     <ConfirmDialog
       title={`Delete ${nameOf(labels)}?`}
-      description={count ? `${issueCount(count)} will lose ${these}. This cannot be undone.` : `No issue has ${these}.`}
+      description={count ? `${issueCount(count)} that you can see will lose ${these}. This cannot be undone.` : `No issue that you can see has ${these}. This cannot be undone.`}
       error={remove.isError && messageOf(remove.error, `${isOne ? 'The label' : 'The labels'} could not be deleted. Try again.`)}
       confirmLabel={isOne ? 'Delete label' : 'Delete labels'}
       isPending={remove.isPending}
@@ -73,9 +73,10 @@ function DeleteDialog({ labels, count, onClose }: { labels: Named[]; count: numb
   )
 }
 
-/** The labels that issues in the workspace can have. Everyone can add one, and owners rename and delete them. */
+/** The labels that issues in the workspace can have. Everyone but guests can add one, and owners rename and delete them. */
 export function LabelsPage() {
   const isOwner = useSession()?.role === 'owner'
+  const isGuest = useIsGuest()
   const labels = useLabels()
   const issues = useIssues()
   const counts = useMemo(() => countBy(issues ?? [], (issue) => issue.labels.map(({ id }) => id)), [issues])
@@ -110,7 +111,7 @@ export function LabelsPage() {
       title="Labels"
       description={isOwner ? undefined : 'Only workspace owners can rename or delete these.'}
       action={
-        labels && (
+        labels && !isGuest && (
           <SettingsButton onClick={() => setAdding('')}>
             <Icon icon={PlusSignIcon} size={14} />
             Add label

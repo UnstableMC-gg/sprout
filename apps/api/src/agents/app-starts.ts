@@ -11,6 +11,7 @@
 import { createHash } from 'node:crypto'
 import { and, eq, lt } from 'drizzle-orm'
 import { z } from 'zod'
+import { personOf } from '../access.ts'
 import { type Auth, asRunStarter } from '../auth.ts'
 import type { Protection } from '../connections/code-host.ts'
 import { db } from '../db/client.ts'
@@ -61,7 +62,7 @@ const usage = ({ account, claudeKind, usualMinutes }: { account: string; claudeK
 const instructions = (note: string) => (note ? `Instructions for the agent:\n${quote(note, MAX_NOTE * 2)}` : 'Instructions for the agent: none.')
 
 async function offerWork(auth: Auth, wanted: Extract<WantedRun, { kind: 'work' }>): Promise<Offer> {
-  const [issue] = await db.select({ key: issues.key, title: issues.title }).from(issues).where(isIssue(auth.workspace.id, wanted.issueKey))
+  const [issue] = await db.select({ key: issues.key, title: issues.title }).from(issues).where(isIssue(personOf(auth), wanted.issueKey))
   if (!issue) throw notFound('Issue')
   const preview = await previewRun(auth, wanted)
   const { run } = await showForIssue(auth, issue.key)
@@ -238,7 +239,7 @@ export async function dropPreview(given: Auth, previewId: string) {
   if (z.uuid().safeParse(previewId).success) await db.delete(agentRunPreviews).where(mine(auth, previewId))
 }
 
-/** How a run is going and what came of it. What any member can see in Sprout, so nothing of its log. */
+/** How a run is going and what came of it. What anyone but a guest can see in Sprout who sees its issue, so nothing of its log. */
 export async function showForApp(given: Auth, runId: string) {
   const auth = asRunStarter(given)
   const run = await showRun(auth, runId)

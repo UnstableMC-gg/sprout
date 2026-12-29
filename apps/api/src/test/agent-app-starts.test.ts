@@ -23,6 +23,7 @@ const { sealIntegration } = await import('../connections/credentials.ts')
 const { limitsForTests } = await import('../rate-limit.ts')
 const { lookAtRuns } = await import('../agents/worker.ts')
 const { startForApp } = await import('../agents/app-starts.ts')
+const { checkStillAllowed } = await import('../auth.ts')
 const { provenHosts } = await import('../agents/provider-trial.ts')
 
 const secret = 'runner-secret-for-tests-0123456789'
@@ -504,6 +505,51 @@ describe('the permission to start agents', () => {
     assert.match((await mcp.call('preview_agent_run', { key: 'SEC-1' })).error!, /Issue not found/)
     assert.match((await mcp.call('preview_agent_review', { id: randomUUID() })).error!, /Pull request not found/)
     await none()
+  })
+
+  test('is of no use to a guest, also if they become one between the question and the answer', async () => {
+    const { client: guest, id } = await addMember(setup, 'Visitor')
+    const { token, grantId } = await connectApp(guest, true)
+    const mcp = await openApp(token)
+    const key = await newIssue()
+    const made = await firstPull(await adasApp())
+    const before = (await runs()).length
+    assert.equal((await mcp.call('get_agent_run', { runId: made.runId })).error, null)
+    assert.equal((await setup.owner.request('PUT', `/teams/${teamId}/members/${id}`)).status, 204)
+    assert.equal((await setup.owner.patch(`/members/${id}`, { role: 'guest' })).status, 204)
+    for (const [tool, args] of [
+      ['preview_agent_run', { key }],
+      ['preview_agent_review', { id: made.id }],
+      ['preview_agent_follow_up', { id: made.id, instructions: 'Go on.' }],
+      ['start_agent_run', { previewId: randomUUID() }],
+      ['get_agent_run', { runId: made.runId }],
+    ] as const) {
+      assert.match((await mcp.call(tool, args)).error!, /Guests of a workspace cannot do this/, tool)
+    }
+    // For a request that was let in just before. See `holdAccounts`.
+    const { user, workspace } = (await guest.get('/auth/session')).body
+    const letIn = { sessionId: null, app: { grantId, mayStartRuns: true }, user, workspace, role: 'member' as const, isAdmin: false, hasPassword: true }
+    await assert.rejects(checkStillAllowed(db, letIn), /no longer allowed to start agents/)
+    assert.equal((await runs()).length, before)
+  })
+
+  test('shows nothing of a private team that its user is not in', async () => {
+    const team = await createTeam(setup.owner, 'Quiet', 'QUI')
+    const key = (await setup.owner.post('/issues', { teamId: team.id, title: 'Quiet plans' })).body.key as string
+    assert.equal((await setup.owner.request('PUT', `/teams/${team.id}/members/${adaId}`)).status, 204)
+    assert.equal((await setup.owner.patch(`/teams/${team.id}`, { isPrivate: true })).status, 200)
+    const [adas, bens] = [await adasApp(), await openApp((await connectApp(benClient, true)).token)]
+    const { previewId } = await previewed(adas, 'preview_agent_run', { key })
+    const { runId } = await previewed(adas, 'start_agent_run', { previewId })
+    assert.match((await bens.call('preview_agent_run', { key })).error!, /Issue not found/)
+    assert.match((await bens.call('get_agent_run', { runId })).error!, /Run not found/)
+
+    // What was previewed is of no use either once they are out of the team.
+    const again = await previewed(adas, 'preview_agent_run', { key })
+    assert.equal((await setup.owner.delete(`/teams/${team.id}/members/${adaId}`)).status, 204)
+    assert.match((await adas.call('start_agent_run', { previewId: again.previewId })).error!, /Issue not found/)
+    assert.match((await adas.call('get_agent_run', { runId })).error!, /Run not found/)
+    assert.equal((await runs()).length, 1)
   })
 
   test('has the limit of the web app', async () => {
