@@ -1,3 +1,4 @@
+# Paths that are ours. One per line. The hourly sync waits for a review if upstream changes one.
 FORK.md
 fork
 apps/api/src/unstable
